@@ -3,6 +3,7 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const connectDB = require('./config/db');
 const incidentRoutes = require('./routes/incidentRoutes');
+const errorHandler = require('./middleware/errorHandler');
 
 dotenv.config();
 connectDB();
@@ -17,6 +18,8 @@ app.use('/api/incidents', incidentRoutes);
 app.get('/', (req, res) => {
   res.send('Incident Tracker API is running');
 });
+
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {

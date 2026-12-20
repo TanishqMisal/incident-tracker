@@ -3,8 +3,35 @@ const Incident = require("../models/Incident");
 // Get all incidents
 const getIncidents = async (req, res, next) => {
   try {
-    const incidents = await Incident.find().sort({ createdAt: -1 });
+    const { status, severity, service, search } = req.query;
+    const filter = {};
+
+    if (typeof status === "string" && status) filter.status = status;
+    if (typeof severity === "string" && severity) filter.severity = severity;
+    if (typeof service === "string" && service) filter.service = service;
+    if (typeof search === "string" && search) {
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.title = { $regex: escapedSearch, $options: "i" };
+    }
+
+    const incidents = await Incident.find(filter).sort({ createdAt: -1 });
     res.status(200).json(incidents);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// Get incident summary counts
+const getIncidentStats = async (req, res, next) => {
+  try {
+    const [total, active, critical, resolved] = await Promise.all([
+      Incident.countDocuments(),
+      Incident.countDocuments({ status: { $ne: "Resolved" } }),
+      Incident.countDocuments({ severity: "Critical" }),
+      Incident.countDocuments({ status: "Resolved" }),
+    ]);
+
+    res.status(200).json({ total, active, critical, resolved });
   } catch (error) {
     next(error);
   }
@@ -91,6 +118,7 @@ const deleteIncident = async (req, res, next) => {
 
 module.exports = {
   getIncidents,
+  getIncidentStats,
   getIncidentById,
   createIncident,
   updateIncident,
