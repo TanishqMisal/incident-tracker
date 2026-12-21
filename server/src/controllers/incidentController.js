@@ -116,6 +116,67 @@ const deleteIncident = async (req, res, next) => {
   }
 };
 
+const SERVICES = [
+  'API Gateway',
+  'Authentication',
+  'Database',
+  'Payment Service',
+  'Fronted',
+  'Other',
+]
+
+// Get - all incidents stats
+
+const getStats = async (req,res, next) =>{
+  try {
+    const allIncidents = await Incident.find();
+    const total = allIncidents.length;
+    const activeIncidents = allIncidents.filter((i)=> i.status !== 'Resolved');
+    const resolvedIncidents = allIncidents.filter((i)=> i.status === 'Resolved');
+    const critical = activeIncidents.filter((i)=> i.severity === 'Critical').length;
+
+    // MTTR - Mean Time to Resolve in minutes
+
+    let avgResolutionMinutes = 0;
+    const durations = resolvedIncidents.filter((i)=> i.resolvedAt && i.createdAt).map((i)=> Math.max(0, (new Date(i.reslovedAt) - new Date(i.createdAt)) / 60000));
+
+    if(durations.length > 0){
+      avgResolutionMinutes = Math.round(
+        durations.reduce((sum, val) => sum + val, 0) / durations.length 
+      );
+    }
+
+    // Per-Service health status
+
+    const serviceHealth = SERVICES.map((service) => {
+      const serviceActive = activeIncidents.filter((i) => i.service === service);
+      let health = 'Operational';
+      if (serviceActive.some((i) => i.severity === 'Critical')) {
+        health = 'Outage';
+      } else if (serviceActive.length > 0){
+        health = 'Degraded';
+      }
+      return {
+        service,
+        health,
+        activeCount : serviceActive.length,
+      };
+    });
+
+    res.json({
+      total,
+      active: activeIncidents.length,
+      critical,
+      resolved: resolvedIncidents.length,
+      avgResolutionMinutes,
+      serviceHealth,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
 module.exports = {
   getIncidents,
   getIncidentStats,
@@ -123,4 +184,5 @@ module.exports = {
   createIncident,
   updateIncident,
   deleteIncident,
+  getStats,
 };

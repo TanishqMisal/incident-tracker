@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   Plus,
   Search,
   Trash2,
   Edit3,
   RefreshCw,
+  Timer,
 } from "lucide-react";
 import {
   fetchIncidents,
@@ -18,6 +20,11 @@ import {
   deleteIncident,
 } from "./api/incidentApi";
 import IncidentModal from "./components/IncidentModal";
+import {
+  formatDuration,
+  getIncidentDuration,
+  exportIncidentsToCSV,
+} from "./utils/formatters";
 
 const severityBadge = {
   Critical: "bg-red-500/15 text-red-400 border-red-500/30",
@@ -32,6 +39,12 @@ const statusBadge = {
   Resolved: "bg-emerald-500/15 text-emerald-300",
 };
 
+const healthDot = {
+  Operational: "bg-emerald-400",
+  Degraded: "bg-amber-400",
+  Outage: "bg-red-500",
+};
+
 export default function App() {
   const [incidents, setIncidents] = useState([]);
   const [stats, setStats] = useState({
@@ -39,6 +52,8 @@ export default function App() {
     active: 0,
     critical: 0,
     resolved: 0,
+    avgResolutionMinutes: 0,
+    serviceHealth: [],
   });
   const [filters, setFilters] = useState({
     search: "",
@@ -65,7 +80,7 @@ export default function App() {
       ]);
       setIncidents(incRes.data);
       setStats(statsRes.data);
-    } catch (err) {
+    } catch {
       setError(
         "Unable to reach the backend API. Make sure the Express server is running on port 5000.",
       );
@@ -108,21 +123,39 @@ export default function App() {
     }
   };
 
-  const openCreateModal = () => {
-    setEditingIncident(null);
-    setModalOpen(true);
+  // Overall System Status Banner logic
+  const getBanner = () => {
+    if (stats.critical > 0) {
+      return {
+        label: "Major System Outage",
+        sub: `${stats.critical} critical incident${stats.critical > 1 ? "s" : ""} currently active.`,
+        style: "border-red-500/40 bg-red-500/10 text-red-300",
+        dot: "bg-red-500 animate-pulse",
+      };
+    }
+    if (stats.active > 0) {
+      return {
+        label: "Partial Service Degradation",
+        sub: `${stats.active} active incident${stats.active > 1 ? "s" : ""} under investigation.`,
+        style: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+        dot: "bg-amber-400 animate-pulse",
+      };
+    }
+    return {
+      label: "All Systems Operational",
+      sub: "No active incidents reported across monitored services.",
+      style: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+      dot: "bg-emerald-400",
+    };
   };
 
-  const openEditModal = (inc) => {
-    setEditingIncident(inc);
-    setModalOpen(true);
-  };
+  const banner = getBanner();
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* Header */}
       <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-600/20 text-blue-400">
               <Activity className="h-5 w-5" />
@@ -139,6 +172,15 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <button
+              onClick={() => exportIncidentsToCSV(incidents)}
+              disabled={incidents.length === 0}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              title="Export filtered incidents to CSV"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+            <button
               onClick={loadData}
               className="rounded-lg border border-slate-700 p-2 text-slate-300 hover:bg-slate-800"
               title="Refresh"
@@ -146,7 +188,10 @@ export default function App() {
               <RefreshCw className="h-4 w-4" />
             </button>
             <button
-              onClick={openCreateModal}
+              onClick={() => {
+                setEditingIncident(null);
+                setModalOpen(true);
+              }}
               className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
             >
               <Plus className="h-4 w-4" />
@@ -157,15 +202,55 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
-        {/* Error Banner */}
         {error && (
           <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
             {error}
           </div>
         )}
 
-        {/* Summary Cards */}
-        <section className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        {/* System Status Banner */}
+        <section
+          className={`flex items-center justify-between rounded-xl border px-5 py-4 ${banner.style}`}
+        >
+          <div className="flex items-center gap-3">
+            <span className={`h-3 w-3 rounded-full ${banner.dot}`} />
+            <div>
+              <h2 className="text-base font-semibold">{banner.label}</h2>
+              <p className="text-xs opacity-80">{banner.sub}</p>
+            </div>
+          </div>
+          <span className="hidden text-xs opacity-70 sm:block">
+            Live status
+          </span>
+        </section>
+
+        {/* Per-Service Health Grid */}
+        {stats.serviceHealth?.length > 0 && (
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {stats.serviceHealth.map((s) => (
+              <div
+                key={s.service}
+                className="rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-medium text-slate-200">
+                    {s.service}
+                  </span>
+                  <span
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${healthDot[s.health]}`}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {s.health}
+                  {s.activeCount > 0 ? ` (${s.activeCount})` : ""}
+                </p>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* Summary Cards + MTTR */}
+        <section className="grid grid-cols-2 gap-4 md:grid-cols-5">
           <StatCard
             icon={<Activity className="h-5 w-5 text-blue-400" />}
             label="Total Logged"
@@ -185,6 +270,15 @@ export default function App() {
             icon={<CheckCircle2 className="h-5 w-5 text-emerald-400" />}
             label="Resolved"
             value={stats.resolved}
+          />
+          <StatCard
+            icon={<Timer className="h-5 w-5 text-violet-400" />}
+            label="Avg Resolution (MTTR)"
+            value={
+              stats.resolved > 0
+                ? formatDuration(stats.avgResolutionMinutes)
+                : "—"
+            }
           />
         </section>
 
@@ -242,80 +336,95 @@ export default function App() {
               </p>
             </div>
           ) : (
-            incidents.map((inc) => (
-              <article
-                key={inc._id}
-                className="rounded-xl border border-slate-800 bg-slate-900 p-5 transition hover:border-slate-700"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${severityBadge[inc.severity]}`}
-                      >
-                        {inc.severity}
-                      </span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusBadge[inc.status]}`}
-                      >
-                        {inc.status}
-                      </span>
-                      <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
-                        {inc.service}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-semibold text-white">
-                      {inc.title}
-                    </h3>
-                    <p className="text-sm text-slate-400">{inc.description}</p>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => openEditModal(inc)}
-                      className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-blue-400"
-                      title="Update Status"
-                    >
-                      <Edit3 className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(inc._id)}
-                      className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-red-400"
-                      title="Delete Incident"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Timeline */}
-                {inc.updates?.length > 0 && (
-                  <div className="mt-4 border-t border-slate-800 pt-3">
-                    <p className="mb-2 text-xs font-medium uppercase tracking-wider text-slate-500">
-                      Timeline Updates
-                    </p>
-                    <div className="space-y-1.5">
-                      {inc.updates.map((u, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start justify-between gap-4 text-xs"
+            incidents.map((inc) => {
+              const duration = getIncidentDuration(
+                inc.createdAt,
+                inc.resolvedAt,
+              );
+              return (
+                <article
+                  key={inc._id}
+                  className="rounded-xl border border-slate-800 bg-slate-900 p-5 transition hover:border-slate-700"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${severityBadge[inc.severity]}`}
                         >
-                          <p className="text-slate-300">
-                            <span className="font-semibold text-slate-200">
-                              {u.status}:
-                            </span>{" "}
-                            {u.message}
-                          </p>
-                          <span className="shrink-0 text-slate-500">
-                            {new Date(u.timestamp).toLocaleString()}
+                          {inc.severity}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusBadge[inc.status]}`}
+                        >
+                          {inc.status}
+                        </span>
+                        <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
+                          {inc.service}
+                        </span>
+                        {inc.status === "Resolved" && duration && (
+                          <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 text-xs text-violet-300">
+                            Resolved in {duration}
                           </span>
-                        </div>
-                      ))}
+                        )}
+                      </div>
+                      <h3 className="text-base font-semibold text-white">
+                        {inc.title}
+                      </h3>
+                      <p className="text-sm text-slate-400">
+                        {inc.description}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          setEditingIncident(inc);
+                          setModalOpen(true);
+                        }}
+                        className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-blue-400"
+                        title="Update Status"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(inc._id)}
+                        className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-red-400"
+                        title="Delete Incident"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
                   </div>
-                )}
-              </article>
-            ))
+
+                  {inc.updates?.length > 0 && (
+                    <div className="mt-4 border-t border-slate-800 pt-3">
+                      <p className="mb-2 text-xs font-medium uppercase tracking-wider text-slate-500">
+                        Timeline Updates
+                      </p>
+                      <div className="space-y-1.5">
+                        {inc.updates.map((u, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-start justify-between gap-4 text-xs"
+                          >
+                            <p className="text-slate-300">
+                              <span className="font-semibold text-slate-200">
+                                {u.status}:
+                              </span>{" "}
+                              {u.message}
+                            </p>
+                            <span className="shrink-0 text-slate-500">
+                              {new Date(u.timestamp).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })
           )}
         </section>
       </main>
