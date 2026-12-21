@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -64,9 +64,23 @@ export default function App() {
   const [error, setError] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingIncident, setEditingIncident] = useState(null);
+  const [deleteCandidate, setDeleteCandidate] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const showToast = useCallback((message, type = "success") => {
+    setToast({ message, type });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  const loadData = useCallback(async ({ background = false } = {}) => {
+    if (!background) setLoading(true);
     setError("");
     try {
       const params = {};
@@ -80,46 +94,81 @@ export default function App() {
       ]);
       setIncidents(incRes.data);
       setStats(statsRes.data);
+      setLastUpdated(new Date());
     } catch {
-      setError(
-        "Unable to reach the backend API. Make sure the Express server is running on port 5000.",
-      );
+      const message =
+        "Unable to reach the backend API. Make sure the Express server is running on port 5000.";
+      setError(message);
+      showToast(message, "error");
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
-  }, [filters]);
+  }, [filters, showToast]);
 
   useEffect(() => {
     const timer = setTimeout(() => loadData(), 250);
     return () => clearTimeout(timer);
   }, [loadData]);
 
+  useEffect(() => {
+    if (!autoRefresh) return undefined;
+    const interval = setInterval(() => loadData({ background: true }), 30000);
+    return () => clearInterval(interval);
+  }, [autoRefresh, loadData]);
+
   const handleSave = async (formData) => {
-    if (editingIncident) {
-      await updateIncident(editingIncident._id, {
-        status: formData.status,
-        severity: formData.severity,
-        updateMessage: formData.updateMessage,
-      });
-    } else {
-      await createIncident({
-        title: formData.title,
-        service: formData.service,
-        severity: formData.severity,
-        description: formData.description,
-      });
+    try {
+      if (editingIncident) {
+        await updateIncident(editingIncident._id, {
+          status: formData.status,
+          severity: formData.severity,
+          updateMessage: formData.updateMessage,
+        });
+        showToast("Incident updated successfully.");
+      } else {
+        await createIncident({
+          title: formData.title,
+          service: formData.service,
+          severity: formData.severity,
+          description: formData.description,
+        });
+        showToast("Incident created successfully.");
+      }
+      setEditingIncident(null);
+      await loadData();
+    } catch (requestError) {
+      showToast(
+        requestError.response?.data?.message || "Unable to save incident.",
+        "error",
+      );
+      throw requestError;
     }
-    setEditingIncident(null);
-    await loadData();
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm("Delete this incident permanently?")) return;
+  const handleDelete = async () => {
+    if (!deleteCandidate) return;
+    setDeleting(true);
     try {
-      await deleteIncident(id);
+      await deleteIncident(deleteCandidate._id);
+      showToast("Incident deleted successfully.");
+      setDeleteCandidate(null);
       await loadData();
+    } catch (requestError) {
+      showToast(
+        requestError.response?.data?.message || "Failed to delete incident.",
+        "error",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleExport = () => {
+    try {
+      exportIncidentsToCSV(incidents);
+      showToast("Incidents exported to CSV.");
     } catch {
-      setError("Failed to delete incident.");
+      showToast("Failed to export incidents to CSV.", "error");
     }
   };
 
@@ -170,9 +219,26 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="mr-1 text-right text-[11px] text-slate-500">
+              <span className="block">
+                Last updated:{" "}
+                {lastUpdated ? lastUpdated.toLocaleTimeString() : "—"}
+              </span>
+            </div>
             <button
-              onClick={() => exportIncidentsToCSV(incidents)}
+              onClick={() => setAutoRefresh((enabled) => !enabled)}
+              aria-pressed={autoRefresh}
+              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                autoRefresh
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-slate-700 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              Auto-refresh: {autoRefresh ? "ON" : "OFF"}
+            </button>
+            <button
+              onClick={handleExport}
               disabled={incidents.length === 0}
               className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
               title="Export filtered incidents to CSV"
@@ -388,7 +454,7 @@ export default function App() {
                         <Edit3 className="h-4 w-4" />
                       </button>
                       <button
-                        onClick={() => handleDelete(inc._id)}
+                        onClick={() => setDeleteCandidate(inc)}
                         className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-red-400"
                         title="Delete Incident"
                       >
@@ -435,6 +501,67 @@ export default function App() {
         onSubmit={handleSave}
         editingIncident={editingIncident}
       />
+
+      {deleteCandidate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deleting) {
+              setDeleteCandidate(null);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-dialog-title"
+            className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 text-slate-100 shadow-2xl"
+          >
+            <h2 id="delete-dialog-title" className="text-lg font-semibold">
+              Delete incident?
+            </h2>
+            <p className="mt-2 text-sm text-slate-400">
+              Are you sure you want to permanently delete{" "}
+              <span className="font-medium text-slate-200">
+                {deleteCandidate.title}
+              </span>
+              ?
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteCandidate(null)}
+                disabled={deleting}
+                className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={deleting}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {deleting ? "Deleting..." : "Delete incident"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role={toast.type === "error" ? "alert" : "status"}
+          className={`fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl border px-4 py-3 text-sm shadow-xl ${
+            toast.type === "error"
+              ? "border-red-500/40 bg-slate-900 text-red-300"
+              : "border-slate-700 bg-slate-900 text-slate-100"
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
     </div>
   );
 }
