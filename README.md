@@ -130,6 +130,8 @@ Open `http://localhost:5173` in your browser.
 
 * Dashbaord Overview:
 
+![image alt](https://github.com/TanishqMisal/incident-tracker/blob/01edb5e97f8ddd0c58bd76a91a8f9470890c2155/img1.png)
+
 ## Tesing & Known Limitations
 ### Testing Performed
 All core flows were verified manually end to end via the browser (`http://localhost:5173`), Chrome DevTools (Network & Console), and direct `GET` API checks (`http://localhost:5000`):
